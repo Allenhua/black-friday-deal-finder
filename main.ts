@@ -16,7 +16,7 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-frontend.ts';
@@ -36,3 +36,44 @@ writeFileSync(
   join(out, 'dossier.json'),
   buildDossier(out, { text_max_bytes: 163840, screenshots: { max: 4, max_bytes: 262144 }, app_max_files: 993, app_max_bytes: 16777216 }),
 );
+
+// Agent-written output verification: read dossier.json back, parse it, and re-check
+// the scorer caps from the comment above against what actually landed in the output
+// directory. This only reads dossier.json — it never rewrites it — so the file stays
+// byte-for-byte what buildDossier wrote. Any violation throws instead of handing in
+// an entry the scorer would refuse.
+const dossierBytes = readFileSync(join(out, 'dossier.json'));
+const dossier = JSON.parse(dossierBytes.toString('utf8')) as { screenshots?: unknown[] };
+if (!dossier || typeof dossier !== 'object') throw new Error('dossier.json did not parse to an object');
+
+// Screenshots: at most 4, each at most 256 KiB.
+const shotDir = join(out, 'screenshots');
+const shots = existsSync(shotDir)
+  ? readdirSync(shotDir).filter((f) => statSync(join(shotDir, f)).isFile())
+  : [];
+if (shots.length > 4) throw new Error(`too many screenshots: ${shots.length} > 4`);
+for (const shot of shots) {
+  const size = statSync(join(shotDir, shot)).size;
+  if (size > 262144) throw new Error(`screenshot ${shot} is ${size} bytes, over the 256 KiB cap`);
+}
+
+// app/: at most 993 files and directories, at most 16 MiB of file bytes.
+let appEntries = 0;
+let appFiles = 0;
+let appBytes = 0;
+const walkApp = (dir: string): void => {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    appEntries += 1;
+    const p = join(dir, entry.name);
+    if (entry.isDirectory()) walkApp(p);
+    else if (entry.isFile()) {
+      appFiles += 1;
+      appBytes += statSync(p).size;
+    }
+  }
+};
+walkApp(join(out, 'app'));
+if (appEntries > 993) throw new Error(`too many app entries: ${appEntries} > 993`);
+if (appBytes > 16777216) throw new Error(`app files total ${appBytes} bytes, over the 16 MiB cap`);
+
+console.error(`output verified: ${shots.length} screenshot(s), ${appFiles} app file(s), dossier.json ${dossierBytes.length} bytes`);
